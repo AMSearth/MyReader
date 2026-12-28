@@ -26,12 +26,18 @@ function computeMedianFontSize(pages: RawPage[]): number {
   return sizes[Math.floor(sizes.length / 2)];
 }
 
+interface OrderedSpan extends RawSpan {
+  column: number;
+}
+
 /**
  * Detects whether a page has a two-column layout and returns column-ordered spans.
  */
-function orderSpansByColumns(page: RawPage): RawSpan[] {
+function orderSpansByColumns(page: RawPage): OrderedSpan[] {
   const nonEmpty = page.spans.filter((s) => s.str.trim().length > 0);
-  if (nonEmpty.length < 10) return nonEmpty;
+  if (nonEmpty.length < 10) {
+    return nonEmpty.map((s) => ({ ...s, column: 0 }));
+  }
 
   const midX = page.width / 2;
   const gutterHalf = page.width * 0.04;
@@ -52,35 +58,41 @@ function orderSpansByColumns(page: RawPage): RawSpan[] {
     crossingCount < (leftCount + rightCount) * 0.15;
 
   if (!isTwoColumn) {
-    return [...nonEmpty].sort((a, b) => a.y - b.y || a.x - b.x);
+    return [...nonEmpty]
+      .sort((a, b) => a.y - b.y || a.x - b.x)
+      .map((s) => ({ ...s, column: 0 }));
   }
 
   const left = nonEmpty
     .filter((s) => s.x + s.width / 2 <= midX)
-    .sort((a, b) => a.y - b.y || a.x - b.x);
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+    .map((s) => ({ ...s, column: 0 }));
   const right = nonEmpty
     .filter((s) => s.x + s.width / 2 > midX)
-    .sort((a, b) => a.y - b.y || a.x - b.x);
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+    .map((s) => ({ ...s, column: 1 }));
 
   return [...left, ...right];
 }
 
 function groupIntoLines(page: RawPage): VisualLine[] {
   const ordered = orderSpansByColumns(page);
-  const lines: VisualLine[] = [];
+  const lines: Array<VisualLine & { column: number }> = [];
 
   for (const span of ordered) {
     const text = span.str;
     if (!text.trim()) continue;
 
     const last = lines[lines.length - 1];
+    const gap = last ? span.x - (last.x + last.width) : 0;
     const sameLine =
       last &&
+      last.column === span.column &&
       Math.abs(span.y - last.y) <= Math.max(4, last.fontSize * 0.45) &&
-      span.x >= last.x - 10;
+      span.x >= last.x - 10 &&
+      gap < last.fontSize * 4;
 
     if (sameLine) {
-      const gap = span.x - (last.x + last.width);
       const needsSpace =
         gap > last.fontSize * 0.18 &&
         !last.text.endsWith(' ') &&
@@ -97,6 +109,7 @@ function groupIntoLines(page: RawPage): VisualLine[] {
         fontSize: span.fontSize,
         pageNumber: page.pageNumber,
         pageWidth: page.width,
+        column: span.column,
       });
     }
   }
@@ -259,8 +272,31 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
     chapters.push(activeChapter);
   }
 
-  if (chapters.length === 0) {
-    chapters.push({
+  // Split very large unheaded chapters into ~90-block sections for smooth DOM rendering
+  const MAX_BLOCKS_PER_SECTION = 90;
+  const chunkedChapters: Chapter[] = [];
+  for (const ch of chapters) {
+    if (ch.blocks.length <= MAX_BLOCKS_PER_SECTION) {
+      chunkedChapters.push(ch);
+      continue;
+    }
+    const partCount = Math.ceil(ch.blocks.length / MAX_BLOCKS_PER_SECTION);
+    for (let i = 0; i < partCount; i++) {
+      const slice = ch.blocks.slice(
+        i * MAX_BLOCKS_PER_SECTION,
+        (i + 1) * MAX_BLOCKS_PER_SECTION,
+      );
+      chunkedChapters.push({
+        id: `${ch.id}-p${i + 1}`,
+        title: `${ch.title} (Part ${i + 1}/${partCount})`,
+        startPage: slice[0]?.pageNumber ?? ch.startPage,
+        blocks: slice,
+      });
+    }
+  }
+
+  if (chunkedChapters.length === 0) {
+    chunkedChapters.push({
       id: 'ch-1',
       title: 'Empty Document',
       startPage: 1,
@@ -275,5 +311,5 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
     });
   }
 
-  return chapters;
+  return chunkedChapters;
 }

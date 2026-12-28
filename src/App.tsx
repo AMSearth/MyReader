@@ -1,20 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LibraryView } from './components/LibraryView';
 import { ReaderView } from './components/ReaderView';
 import { SettingsPanel } from './components/SettingsPanel';
 import {
   listBooksMeta,
   loadBook,
+  loadCustomFont,
   loadSettings,
   saveSettings,
 } from './storage/bookStore';
-import type { Book, BookMeta, ReaderSettings } from './types/book';
+import type { BookMeta, ParsedBook, ReaderSettings } from './types/book';
 
 export function App() {
   const [books, setBooks] = useState<BookMeta[]>([]);
-  const [activeBook, setActiveBook] = useState<Book | null>(null);
+  const [activeBook, setActiveBook] = useState<ParsedBook | null>(null);
   const [settings, setSettings] = useState<ReaderSettings>(() => loadSettings());
   const [librarySettingsOpen, setLibrarySettingsOpen] = useState(false);
+  const loadedFontsRef = useRef(new Set<string>());
 
   const refreshBooks = useCallback(async () => {
     const list = await listBooksMeta();
@@ -25,13 +27,19 @@ export function App() {
     refreshBooks();
   }, [refreshBooks]);
 
-  // Register any previously uploaded custom fonts on startup
+  // Register custom fonts from IndexedDB once per font name
   useEffect(() => {
-    for (const cf of settings.customFonts) {
-      const face = new FontFace(cf.name, `url(${cf.dataUrl})`);
-      face
-        .load()
-        .then((loaded) => document.fonts.add(loaded))
+    for (const fontName of settings.customFonts) {
+      if (loadedFontsRef.current.has(fontName)) continue;
+      loadedFontsRef.current.add(fontName);
+      loadCustomFont(fontName)
+        .then((dataUrl) => {
+          if (!dataUrl) return;
+          const face = new FontFace(fontName, `url(${dataUrl})`);
+          return face.load().then((loaded) => {
+            document.fonts.add(loaded);
+          });
+        })
         .catch(() => {});
     }
   }, [settings.customFonts]);

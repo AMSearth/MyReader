@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { parsePdfFile } from '../pdf/parsePdf';
 import { deleteBook, saveBook } from '../storage/bookStore';
-import type { Book, BookMeta, ParseProgress } from '../types/book';
+import type { BookMeta, ParseProgress } from '../types/book';
 
 interface LibraryViewProps {
   books: BookMeta[];
@@ -17,6 +16,7 @@ export function LibraryView({
   onOpenSettings,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [dragging, setDragging] = useState(false);
   const [parsing, setParsing] = useState<ParseProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -28,16 +28,29 @@ export function LibraryView({
     }
 
     setError(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const book: Book = await parsePdfFile(file, setParsing);
-      await saveBook(book);
+      const { parsePdfFile } = await import('../pdf/parsePdf');
+      const { book, pdfData } = await parsePdfFile(
+        file,
+        setParsing,
+        controller.signal,
+      );
+      await saveBook(book, pdfData);
       await onRefresh();
       onOpenBook(book.id);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to parse PDF file.',
-      );
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('PDF processing cancelled.');
+      } else {
+        setError(
+          err instanceof Error ? err.message : 'Failed to parse PDF file.',
+        );
+      }
     } finally {
+      abortRef.current = null;
       setParsing(null);
     }
   };
@@ -98,14 +111,21 @@ export function LibraryView({
           Supports digital novels, multi-column PDFs, and scanned PDFs (auto OCR)
         </p>
 
-        <button
-          type="button"
-          className="primary"
-          disabled={Boolean(parsing)}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {parsing ? 'Processing PDF…' : 'Choose PDF File'}
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
+          <button
+            type="button"
+            className="primary"
+            disabled={Boolean(parsing)}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {parsing ? 'Processing PDF…' : 'Choose PDF File'}
+          </button>
+          {parsing && (
+            <button type="button" onClick={() => abortRef.current?.abort()}>
+              Cancel
+            </button>
+          )}
+        </div>
 
         {parsing && (
           <div className="progress-box">

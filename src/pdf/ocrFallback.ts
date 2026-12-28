@@ -22,8 +22,9 @@ export async function ocrPdfPage(
   page: PDFPageProxy,
   pageNumber: number,
 ): Promise<RawPage> {
-  const scale = 2.0;
   const baseViewport = page.getViewport({ scale: 1 });
+  const maxDim = Math.max(baseViewport.width, baseViewport.height, 1);
+  const scale = Math.min(2.0, 2400 / maxDim);
   const viewport = page.getViewport({ scale });
 
   const canvas = document.createElement('canvas');

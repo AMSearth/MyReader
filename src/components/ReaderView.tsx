@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { loadPdfDocument } from '../pdf/extractRaw';
-import { loadProgress, saveProgress } from '../storage/bookStore';
-import type { Book, ReaderSettings } from '../types/book';
+import { loadBookPdf, loadProgress, saveProgress } from '../storage/bookStore';
+import type { ParsedBook, ReaderSettings } from '../types/book';
 import { ChapterDrawer } from './ChapterDrawer';
 import { SettingsPanel } from './SettingsPanel';
 
 interface ReaderViewProps {
-  book: Book;
+  book: ParsedBook;
   settings: ReaderSettings;
   onSettingsChange: (next: ReaderSettings) => void;
   onBack: () => void;
@@ -19,8 +19,8 @@ export function ReaderView({
   onSettingsChange,
   onBack,
 }: ReaderViewProps) {
-  const initialProgress = loadProgress(book.id);
-  const [chapterIndex, setChapterIndex] = useState(
+  const initialProgress = useMemo(() => loadProgress(book.id), [book.id]);
+  const [chapterIndex, setChapterIndex] = useState(() =>
     Math.min(initialProgress.chapterIndex, Math.max(0, book.chapters.length - 1)),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -29,9 +29,11 @@ export function ReaderView({
   const [pdfPageNum, setPdfPageNum] = useState(
     book.chapters[chapterIndex]?.startPage ?? 1,
   );
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+  const renderTaskRef = useRef<RenderTask | null>(null);
   const restoredScrollRef = useRef(false);
 
   const chapter = book.chapters[chapterIndex];
@@ -55,7 +57,9 @@ export function ReaderView({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const visible = entries.find((e) => e.isIntersecting);
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
         if (!visible) return;
         const idx = Number((visible.target as HTMLElement).dataset.blockIdx ?? 0);
         saveProgress(book.id, {
@@ -64,52 +68,74 @@ export function ReaderView({
           updatedAt: Date.now(),
         });
       },
-      { rootMargin: '-15% 0px -75% 0px' },
+      { rootMargin: '-10% 0px -75% 0px' },
     );
 
     elements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
   }, [book.id, chapterIndex, originalMode]);
 
+  // Cleanup PDF document when book changes or component unmounts
+  useEffect(() => {
+    return () => {
+      renderTaskRef.current?.cancel();
+      renderTaskRef.current = null;
+      pdfDocRef.current?.destroy();
+      pdfDocRef.current = null;
+    };
+  }, [book.id]);
+
   // Render Original PDF Page when toggled on
   useEffect(() => {
     if (!originalMode) return;
     let cancelled = false;
+    setPdfError(null);
 
     async function renderPage() {
-      if (!pdfDocRef.current) {
-        pdfDocRef.current = await loadPdfDocument(book.pdfData);
-      }
-      if (cancelled || !canvasRef.current) return;
+      try {
+        if (!pdfDocRef.current) {
+          const pdfData = await loadBookPdf(book.id);
+          if (!pdfData) {
+            if (!cancelled) setPdfError('Original PDF binary not found in cache.');
+            return;
+          }
+          if (cancelled) return;
+          pdfDocRef.current = await loadPdfDocument(pdfData);
+        }
+        if (cancelled || !canvasRef.current) return;
 
-      const page = await pdfDocRef.current.getPage(pdfPageNum);
-      if (cancelled || !canvasRef.current) return;
+        renderTaskRef.current?.cancel();
+        const page = await pdfDocRef.current.getPage(pdfPageNum);
+        if (cancelled || !canvasRef.current) return;
 
-      const scale = Math.min(2, window.devicePixelRatio || 1.5);
-      const viewport = page.getViewport({ scale });
-      const canvas = canvasRef.current;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
+        const scale = Math.min(2, window.devicePixelRatio || 1.5);
+        const viewport = page.getViewport({ scale });
+        const canvas = canvasRef.current;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
 
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const task = page.render({ canvasContext: ctx, viewport });
+          renderTaskRef.current = task;
+          await task.promise;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'RenderingCancelledException') {
+          return;
+        }
+        if (!cancelled) {
+          setPdfError('Failed to render original PDF page.');
+        }
       }
     }
 
     renderPage();
     return () => {
       cancelled = true;
+      renderTaskRef.current?.cancel();
     };
-  }, [originalMode, pdfPageNum, book.pdfData]);
-
-  // Cleanup PDF document on unmount
-  useEffect(() => {
-    return () => {
-      pdfDocRef.current?.destroy();
-      pdfDocRef.current = null;
-    };
-  }, []);
+  }, [originalMode, pdfPageNum, book.id]);
 
   const goToChapter = (nextIdx: number) => {
     if (nextIdx < 0 || nextIdx >= book.chapters.length) return;
@@ -190,7 +216,11 @@ export function ReaderView({
               Next Page →
             </button>
           </div>
-          <canvas ref={canvasRef} />
+          {pdfError ? (
+            <p style={{ color: '#dc2626' }}>{pdfError}</p>
+          ) : (
+            <canvas ref={canvasRef} />
+          )}
         </main>
       ) : (
         <main className="reader-content">

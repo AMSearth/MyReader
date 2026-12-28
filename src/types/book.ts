@@ -14,7 +14,7 @@ export interface Chapter {
   blocks: ContentBlock[];
 }
 
-export interface Book {
+export interface ParsedBook {
   id: string;
   title: string;
   fileName: string;
@@ -22,8 +22,6 @@ export interface Book {
   usedOcr: boolean;
   addedAt: number;
   chapters: Chapter[];
-  /** Stored PDF bytes for Original Page View fallback */
-  pdfData: ArrayBuffer;
 }
 
 export interface BookMeta {
@@ -45,7 +43,7 @@ export interface ReaderSettings {
   maxWidth: number;
   textAlign: 'left' | 'justify';
   theme: ReaderTheme;
-  customFonts: Array<{ name: string; dataUrl: string }>;
+  customFonts: string[];
 }
 
 export interface ReadingProgress {

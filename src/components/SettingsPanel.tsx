@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { saveCustomFont } from '../storage/bookStore';
 import type { ReaderSettings, ReaderTheme } from '../types/book';
 
 interface SettingsPanelProps {
@@ -23,6 +24,14 @@ const THEMES: Array<{ id: ReaderTheme; label: string }> = [
   { id: 'dark', label: 'Dark' },
   { id: 'oled', label: 'OLED' },
 ];
+
+function sanitizeFontName(rawName: string): string {
+  const clean = rawName
+    .replace(/\.(ttf|otf|woff2?)$/i, '')
+    .replace(/[^a-zA-Z0-9 _-]/g, '')
+    .trim();
+  return clean || 'CustomFont';
+}
 
 export function SettingsPanel({
   open,
@@ -50,7 +59,7 @@ export function SettingsPanel({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const fontName = file.name.replace(/\.(ttf|otf|woff2?)$/i, '').trim() || 'CustomFont';
+    const fontName = sanitizeFontName(file.name);
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -58,14 +67,15 @@ export function SettingsPanel({
       reader.readAsDataURL(file);
     });
 
+    await saveCustomFont(fontName, dataUrl);
     const face = new FontFace(fontName, `url(${dataUrl})`);
     await face.load();
     document.fonts.add(face);
 
-    const existing = settings.customFonts.filter((f) => f.name !== fontName);
+    const existing = settings.customFonts.filter((name) => name !== fontName);
     onChange({
       ...settings,
-      customFonts: [...existing, { name: fontName, dataUrl }],
+      customFonts: [...existing, fontName],
       fontFamily: `'${fontName}', serif`,
     });
     e.target.value = '';
@@ -102,9 +112,9 @@ export function SettingsPanel({
                 {f.label}
               </option>
             ))}
-            {settings.customFonts.map((cf) => (
-              <option key={cf.name} value={`'${cf.name}', serif`}>
-                {cf.name} (Custom)
+            {settings.customFonts.map((fontName) => (
+              <option key={fontName} value={`'${fontName}', serif`}>
+                {fontName} (Custom)
               </option>
             ))}
           </select>
