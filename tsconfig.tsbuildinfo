@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/chapterdrawer.tsx","./src/components/libraryview.tsx","./src/components/readerview.tsx","./src/components/settingspanel.tsx","./src/pdf/extractraw.ts","./src/pdf/ocrfallback.ts","./src/pdf/parsepdf.ts","./src/pdf/reflowtext.ts","./src/storage/bookstore.ts","./src/types/book.ts"],"version":"5.7.3"}
