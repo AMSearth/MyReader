@@ -11,8 +11,14 @@ interface VisualLine {
   pageWidth: number;
 }
 
-const CHAPTER_REGEX = /^(chapter|prologue|epilogue|interlude|part|book)\b[\s:.\-—]*\d*/i;
+interface OrderedSpan extends RawSpan {
+  column: number;
+}
+
+const STRICT_CHAPTER_REGEX =
+  /^(chapter|law|prologue|epilogue|interlude|part|book|section|act|volume)(\s+(\d+|[ivxlcdm]+)\b|\s*[:.\-—]|$)/i;
 const PAGE_NUMBER_REGEX = /^(page\s*)?[-–—]?\s*\d{1,4}\s*[-–—]?$/i;
+const DECORATIVE_ONLY_REGEX = /^[\s•·*—–\-_=~|❦❖✦✧▪▫■□●○◆◇]+$/;
 
 function computeMedianFontSize(pages: RawPage[]): number {
   const sizes: number[] = [];
@@ -24,10 +30,6 @@ function computeMedianFontSize(pages: RawPage[]): number {
   if (sizes.length === 0) return 12;
   sizes.sort((a, b) => a - b);
   return sizes[Math.floor(sizes.length / 2)];
-}
-
-interface OrderedSpan extends RawSpan {
-  column: number;
 }
 
 /**
@@ -53,9 +55,9 @@ function orderSpansByColumns(page: RawPage): OrderedSpan[] {
   }
 
   const isTwoColumn =
-    leftCount >= 6 &&
-    rightCount >= 6 &&
-    crossingCount < (leftCount + rightCount) * 0.15;
+    leftCount >= 8 &&
+    rightCount >= 8 &&
+    crossingCount < (leftCount + rightCount) * 0.12;
 
   if (!isTwoColumn) {
     return [...nonEmpty]
@@ -85,16 +87,17 @@ function groupIntoLines(page: RawPage): VisualLine[] {
 
     const last = lines[lines.length - 1];
     const gap = last ? span.x - (last.x + last.width) : 0;
+    const yTolerance = last ? Math.max(5, last.fontSize * 0.6) : 5;
     const sameLine =
       last &&
       last.column === span.column &&
-      Math.abs(span.y - last.y) <= Math.max(4, last.fontSize * 0.45) &&
-      span.x >= last.x - 10 &&
-      gap < last.fontSize * 4;
+      Math.abs(span.y - last.y) <= yTolerance &&
+      span.x >= last.x - 12 &&
+      gap < last.fontSize * 4.5;
 
     if (sameLine) {
       const needsSpace =
-        gap > last.fontSize * 0.18 &&
+        gap > Math.max(1.5, last.fontSize * 0.22) &&
         !last.text.endsWith(' ') &&
         !text.startsWith(' ');
       last.text += (needsSpace ? ' ' : '') + text;
@@ -114,7 +117,37 @@ function groupIntoLines(page: RawPage): VisualLine[] {
     }
   }
 
-  return lines.map((l) => ({ ...l, text: l.text.trim() })).filter((l) => l.text.length > 0);
+  return lines
+    .map((l) => ({ ...l, text: l.text.replace(/\s+/g, ' ').trim() }))
+    .filter((l) => l.text.length > 0);
+}
+
+/**
+ * Merges giant drop-cap initial letters (e.g. "W" + "hen in Rome...")
+ * so they don't become 1-letter chapters or broken paragraphs.
+ */
+function mergeDropCaps(lines: VisualLine[], bodySize: number): VisualLine[] {
+  const result: VisualLine[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const curr = lines[i];
+    const next = lines[i + 1];
+    const isDropCap =
+      curr.text.length <= 2 &&
+      /^[“"'A-Za-z]+$/.test(curr.text) &&
+      curr.fontSize >= bodySize * 1.35 &&
+      next &&
+      next.pageNumber === curr.pageNumber &&
+      Math.abs(next.y - curr.y) < curr.fontSize * 2.2;
+
+    if (isDropCap) {
+      const joinNoSpace = /[A-Za-z]$/.test(curr.text) && /^[a-z]/.test(next.text);
+      next.text = curr.text + (joinNoSpace ? '' : ' ') + next.text;
+      next.x = Math.min(curr.x, next.x);
+      continue;
+    }
+    result.push(curr);
+  }
+  return result;
 }
 
 function findRepeatedMarginTexts(pages: RawPage[], pageLines: VisualLine[][]): Set<string> {
@@ -146,9 +179,13 @@ function findRepeatedMarginTexts(pages: RawPage[], pageLines: VisualLine[][]): S
 }
 
 function isHeadingLine(line: VisualLine, bodySize: number): boolean {
-  if (line.text.length > 100) return false;
-  if (line.fontSize >= bodySize * 1.2) return true;
-  if (CHAPTER_REGEX.test(line.text) && line.text.length <= 60) return true;
+  const text = line.text.trim();
+  if (text.length < 3 || text.length > 90) return false;
+  if (!/[a-zA-Z]{2,}/.test(text)) return false;
+  if (DECORATIVE_ONLY_REGEX.test(text)) return false;
+
+  if (STRICT_CHAPTER_REGEX.test(text) && text.length <= 65) return true;
+  if (line.fontSize >= bodySize * 1.25 && text.length <= 75) return true;
   return false;
 }
 
@@ -156,9 +193,13 @@ function endsWithTerminalPunctuation(text: string): boolean {
   return /[.!?…"”’'\])]$/.test(text);
 }
 
+function wordCount(blocks: ContentBlock[]): number {
+  return blocks.reduce((sum, b) => sum + b.text.split(/\s+/).length, 0);
+}
+
 export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
   const bodySize = computeMedianFontSize(pages);
-  const pageLines = pages.map(groupIntoLines);
+  const pageLines = pages.map((p) => mergeDropCaps(groupIntoLines(p), bodySize));
   const repeatedMargins = findRepeatedMarginTexts(pages, pageLines);
 
   const cleanLines: VisualLine[] = [];
@@ -167,6 +208,8 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
     const bottomLimit = page.height * 0.92;
 
     for (const line of pageLines[idx]) {
+      if (DECORATIVE_ONLY_REGEX.test(line.text)) continue;
+
       const inMargin = line.y <= topLimit || line.y >= bottomLimit;
       if (inMargin) {
         if (PAGE_NUMBER_REGEX.test(line.text)) continue;
@@ -184,7 +227,7 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
   let blockCounter = 0;
 
   const flushParagraph = () => {
-    const trimmed = currentPara.trim();
+    const trimmed = currentPara.replace(/\s+/g, ' ').trim();
     if (trimmed) {
       blocks.push({
         id: `blk-${++blockCounter}`,
@@ -199,12 +242,18 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
   for (const line of cleanLines) {
     if (isHeadingLine(line, bodySize)) {
       flushParagraph();
-      blocks.push({
-        id: `blk-${++blockCounter}`,
-        type: 'heading',
-        text: line.text,
-        pageNumber: line.pageNumber,
-      });
+      const prevBlock = blocks[blocks.length - 1];
+      // Merge consecutive heading lines (e.g. "LAW 1" + "NEVER OUTSHINE THE MASTER")
+      if (prevBlock && prevBlock.type === 'heading' && prevBlock.text.length < 40) {
+        prevBlock.text = `${prevBlock.text} — ${line.text}`;
+      } else {
+        blocks.push({
+          id: `blk-${++blockCounter}`,
+          type: 'heading',
+          text: line.text,
+          pageNumber: line.pageNumber,
+        });
+      }
       prevLine = null;
       continue;
     }
@@ -218,10 +267,11 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
 
     const samePage = prevLine && prevLine.pageNumber === line.pageNumber;
     const deltaY = prevLine && samePage ? line.y - prevLine.y : 0;
-    const bigVerticalGap = samePage && deltaY > line.fontSize * 1.6;
+    const bigVerticalGap = samePage && deltaY > line.fontSize * 1.7;
     const prevWasShortDialogue =
       prevLine &&
-      prevLine.width < line.pageWidth * 0.62 &&
+      prevLine.text.length >= 15 &&
+      prevLine.width < line.pageWidth * 0.55 &&
       endsWithTerminalPunctuation(prevLine.text);
 
     if (bigVerticalGap || prevWasShortDialogue) {
@@ -229,7 +279,6 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
       currentPara = line.text;
       paraPage = line.pageNumber;
     } else if (/[a-zA-Z]-$/.test(currentPara) && /^[a-z]/.test(line.text)) {
-      // Rejoin hyphenated word broken across lines
       currentPara = currentPara.slice(0, -1) + line.text;
     } else {
       currentPara += ' ' + line.text;
@@ -239,22 +288,32 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
   }
   flushParagraph();
 
-  // Group blocks into chapters
+  // Group blocks into chapters, merging tiny 1-2 word headings into the active chapter
   const chapters: Chapter[] = [];
   let activeChapter: Chapter | null = null;
   let chapterIdx = 0;
 
   for (const block of blocks) {
     if (block.type === 'heading') {
-      if (activeChapter && activeChapter.blocks.length > 0) {
+      if (activeChapter && wordCount(activeChapter.blocks) >= 30) {
         chapters.push(activeChapter);
+        activeChapter = {
+          id: `ch-${++chapterIdx}`,
+          title: block.text,
+          startPage: block.pageNumber,
+          blocks: [block],
+        };
+      } else if (activeChapter) {
+        // Too few words so far: keep this heading inside the current chapter
+        activeChapter.blocks.push(block);
+      } else {
+        activeChapter = {
+          id: `ch-${++chapterIdx}`,
+          title: block.text,
+          startPage: block.pageNumber,
+          blocks: [block],
+        };
       }
-      activeChapter = {
-        id: `ch-${++chapterIdx}`,
-        title: block.text,
-        startPage: block.pageNumber,
-        blocks: [block],
-      };
     } else {
       if (!activeChapter) {
         activeChapter = {
@@ -272,7 +331,7 @@ export function reflowPagesToChapters(pages: RawPage[]): Chapter[] {
     chapters.push(activeChapter);
   }
 
-  // Split very large unheaded chapters into ~90-block sections for smooth DOM rendering
+  // Split very large unheaded chapters into ~90-block sections for smooth rendering
   const MAX_BLOCKS_PER_SECTION = 90;
   const chunkedChapters: Chapter[] = [];
   for (const ch of chapters) {

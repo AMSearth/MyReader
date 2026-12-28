@@ -294,14 +294,17 @@ button.primary:hover:not(:disabled) {
   overflow-wrap: break-word;
 }
 
-.chapter-nav {
+.chapter-section + .chapter-section {
+  margin-top: 3.5rem;
+  padding-top: 2.5rem;
+  border-top: 1px dashed var(--border);
+}
+
+.load-prev-wrap,
+.endless-sentinel {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-top: 2.5rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--border);
+  justify-content: center;
+  padding: 1.5rem 0;
 }
 
 .chapter-indicator {

@@ -20,23 +20,33 @@ export function ReaderView({
   onBack,
 }: ReaderViewProps) {
   const initialProgress = useMemo(() => loadProgress(book.id), [book.id]);
-  const [chapterIndex, setChapterIndex] = useState(() =>
-    Math.min(initialProgress.chapterIndex, Math.max(0, book.chapters.length - 1)),
-  );
+  const maxIdx = Math.max(0, book.chapters.length - 1);
+  const initialCh = Math.min(initialProgress.chapterIndex, maxIdx);
+
+  const [startChapter, setStartChapter] = useState(initialCh);
+  const [endChapter, setEndChapter] = useState(() => Math.min(initialCh + 1, maxIdx));
+  const [activeChapter, setActiveChapter] = useState(initialCh);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [originalMode, setOriginalMode] = useState(false);
   const [pdfPageNum, setPdfPageNum] = useState(
-    book.chapters[chapterIndex]?.startPage ?? 1,
+    book.chapters[initialCh]?.startPage ?? 1,
   );
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const restoredScrollRef = useRef(false);
 
-  const chapter = book.chapters[chapterIndex];
+  const visibleChapters = useMemo(
+    () =>
+      book.chapters
+        .slice(startChapter, endChapter + 1)
+        .map((ch, offset) => ({ chapter: ch, index: startChapter + offset })),
+    [book.chapters, startChapter, endChapter],
+  );
 
   // Scroll to saved paragraph on initial mount
   useEffect(() => {
@@ -44,12 +54,33 @@ export function ReaderView({
     restoredScrollRef.current = true;
     const targetIdx = initialProgress.blockIndex;
     if (targetIdx > 0) {
-      const el = document.querySelector(`[data-block-idx="${targetIdx}"]`);
+      const el = document.querySelector(
+        `[data-ch-idx="${initialCh}"][data-block-idx="${targetIdx}"]`,
+      );
       el?.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'start' });
     }
-  }, [originalMode, initialProgress.blockIndex]);
+  }, [originalMode, initialCh, initialProgress.blockIndex]);
 
-  // Track visible paragraph for progress persistence
+  // Endless scroll: append next chapter when bottom sentinel approaches viewport
+  useEffect(() => {
+    if (originalMode || endChapter >= maxIdx) return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setEndChapter((prev) => Math.min(maxIdx, prev + 1));
+        }
+      },
+      { rootMargin: '600px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [originalMode, endChapter, maxIdx]);
+
+  // Track visible chapter & paragraph for progress persistence
   useEffect(() => {
     if (originalMode) return;
     const elements = Array.from(document.querySelectorAll('[data-block-idx]'));
@@ -61,10 +92,13 @@ export function ReaderView({
           .filter((e) => e.isIntersecting)
           .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
         if (!visible) return;
-        const idx = Number((visible.target as HTMLElement).dataset.blockIdx ?? 0);
+        const target = visible.target as HTMLElement;
+        const chIdx = Number(target.dataset.chIdx ?? 0);
+        const blkIdx = Number(target.dataset.blockIdx ?? 0);
+        setActiveChapter(chIdx);
         saveProgress(book.id, {
-          chapterIndex,
-          blockIndex: idx,
+          chapterIndex: chIdx,
+          blockIndex: blkIdx,
           updatedAt: Date.now(),
         });
       },
@@ -73,7 +107,7 @@ export function ReaderView({
 
     elements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [book.id, chapterIndex, originalMode]);
+  }, [book.id, startChapter, endChapter, originalMode]);
 
   // Cleanup PDF document when book changes or component unmounts
   useEffect(() => {
@@ -137,9 +171,11 @@ export function ReaderView({
     };
   }, [originalMode, pdfPageNum, book.id]);
 
-  const goToChapter = (nextIdx: number) => {
-    if (nextIdx < 0 || nextIdx >= book.chapters.length) return;
-    setChapterIndex(nextIdx);
+  const jumpToChapter = (nextIdx: number) => {
+    if (nextIdx < 0 || nextIdx > maxIdx) return;
+    setStartChapter(nextIdx);
+    setEndChapter(Math.min(nextIdx + 1, maxIdx));
+    setActiveChapter(nextIdx);
     setPdfPageNum(book.chapters[nextIdx].startPage);
     saveProgress(book.id, {
       chapterIndex: nextIdx,
@@ -151,7 +187,7 @@ export function ReaderView({
 
   const toggleOriginalMode = () => {
     if (!originalMode) {
-      setPdfPageNum(chapter?.startPage ?? 1);
+      setPdfPageNum(book.chapters[activeChapter]?.startPage ?? 1);
     }
     setOriginalMode((prev) => !prev);
   };
@@ -224,46 +260,58 @@ export function ReaderView({
         </main>
       ) : (
         <main className="reader-content">
-          {chapter?.blocks.map((block, idx) =>
-            block.type === 'heading' ? (
-              <h2 key={block.id} data-block-idx={idx} className="chapter-heading">
-                {block.text}
-              </h2>
-            ) : (
-              <p key={block.id} data-block-idx={idx} className="novel-para">
-                {block.text}
-              </p>
-            ),
+          {startChapter > 0 && (
+            <div className="load-prev-wrap">
+              <button
+                type="button"
+                onClick={() => setStartChapter((prev) => Math.max(0, prev - 1))}
+              >
+                ↑ Load Previous Chapter
+              </button>
+            </div>
           )}
 
-          <nav className="chapter-nav" aria-label="Chapter navigation">
-            <button
-              type="button"
-              disabled={chapterIndex <= 0}
-              onClick={() => goToChapter(chapterIndex - 1)}
-            >
-              ← Prev Chapter
-            </button>
-            <span className="chapter-indicator">
-              {chapterIndex + 1} / {book.chapters.length}
-            </span>
-            <button
-              type="button"
-              className="primary"
-              disabled={chapterIndex >= book.chapters.length - 1}
-              onClick={() => goToChapter(chapterIndex + 1)}
-            >
-              Next Chapter →
-            </button>
-          </nav>
+          {visibleChapters.map(({ chapter, index }) => (
+            <article key={chapter.id} className="chapter-section">
+              {chapter.blocks.map((block, idx) =>
+                block.type === 'heading' ? (
+                  <h2
+                    key={block.id}
+                    data-ch-idx={index}
+                    data-block-idx={idx}
+                    className="chapter-heading"
+                  >
+                    {block.text}
+                  </h2>
+                ) : (
+                  <p
+                    key={block.id}
+                    data-ch-idx={index}
+                    data-block-idx={idx}
+                    className="novel-para"
+                  >
+                    {block.text}
+                  </p>
+                ),
+              )}
+            </article>
+          ))}
+
+          <div ref={sentinelRef} className="endless-sentinel">
+            {endChapter < maxIdx ? (
+              <span className="chapter-indicator">Loading next chapter…</span>
+            ) : (
+              <span className="chapter-indicator">— End of Book —</span>
+            )}
+          </div>
         </main>
       )}
 
       <ChapterDrawer
         open={chaptersOpen}
         chapters={book.chapters}
-        activeChapterIndex={chapterIndex}
-        onSelectChapter={goToChapter}
+        activeChapterIndex={activeChapter}
+        onSelectChapter={jumpToChapter}
         onClose={() => setChaptersOpen(false)}
       />
 
