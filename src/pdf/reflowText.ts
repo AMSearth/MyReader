@@ -20,6 +20,17 @@ const STRICT_CHAPTER_REGEX =
 const PAGE_NUMBER_REGEX = /^(page\s*)?[-–—]?\s*\d{1,4}\s*[-–—]?$/i;
 const DECORATIVE_ONLY_REGEX = /^[\s•·*—–\-_=~|❦❖✦✧▪▫■□●○◆◇]+$/;
 
+function normalizePdfText(str: string): string {
+  return str
+    .replace(/\uFB00/g, 'ff')
+    .replace(/\uFB01/g, 'fi')
+    .replace(/\uFB02/g, 'fl')
+    .replace(/\uFB03/g, 'ffi')
+    .replace(/\uFB04/g, 'ffl')
+    .replace(/[\u00AD\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ');
+}
+
 function computeMedianFontSize(pages: RawPage[]): number {
   const sizes: number[] = [];
   for (const page of pages) {
@@ -79,47 +90,84 @@ function orderSpansByColumns(page: RawPage): OrderedSpan[] {
 
 function groupIntoLines(page: RawPage): VisualLine[] {
   const ordered = orderSpansByColumns(page);
-  const lines: Array<VisualLine & { column: number }> = [];
+
+  // Cluster spans by column + Y-tolerance FIRST, then sort each cluster strictly by X.
+  // This prevents subpixel Y jitter (e.g. 100.0 vs 100.5) from scrambling word order.
+  const yClusters: Array<{ column: number; y: number; fontSize: number; spans: OrderedSpan[] }> = [];
 
   for (const span of ordered) {
-    const text = span.str;
-    if (!text.trim()) continue;
-
-    const last = lines[lines.length - 1];
-    const gap = last ? span.x - (last.x + last.width) : 0;
-    const yTolerance = last ? Math.max(5, last.fontSize * 0.6) : 5;
-    const sameLine =
-      last &&
-      last.column === span.column &&
-      Math.abs(span.y - last.y) <= yTolerance &&
-      span.x >= last.x - 12 &&
-      gap < last.fontSize * 4.5;
-
-    if (sameLine) {
-      const needsSpace =
-        gap > Math.max(1.5, last.fontSize * 0.22) &&
-        !last.text.endsWith(' ') &&
-        !text.startsWith(' ');
-      last.text += (needsSpace ? ' ' : '') + text;
-      last.width = Math.max(last.width, span.x + span.width - last.x);
-      last.fontSize = Math.max(last.fontSize, span.fontSize);
+    if (!span.str.trim()) continue;
+    const prev = yClusters[yClusters.length - 1];
+    const tol = prev ? Math.max(4, prev.fontSize * 0.5) : 4;
+    if (prev && prev.column === span.column && Math.abs(span.y - prev.y) <= tol) {
+      prev.spans.push(span);
+      prev.fontSize = Math.max(prev.fontSize, span.fontSize);
     } else {
-      lines.push({
-        text: text.trimStart(),
-        x: span.x,
-        y: span.y,
-        width: span.width,
-        fontSize: span.fontSize,
-        pageNumber: page.pageNumber,
-        pageWidth: page.width,
+      yClusters.push({
         column: span.column,
+        y: span.y,
+        fontSize: span.fontSize,
+        spans: [span],
       });
     }
   }
 
-  return lines
-    .map((l) => ({ ...l, text: l.text.replace(/\s+/g, ' ').trim() }))
-    .filter((l) => l.text.length > 0);
+  const lines: VisualLine[] = [];
+
+  for (const cluster of yClusters) {
+    cluster.spans.sort((a, b) => a.x - b.x);
+
+    let curr: VisualLine | null = null;
+    for (const span of cluster.spans) {
+      const text = normalizePdfText(span.str);
+      if (!text.trim()) continue;
+
+      if (!curr) {
+        curr = {
+          text: text.trimStart(),
+          x: span.x,
+          y: span.y,
+          width: span.width,
+          fontSize: span.fontSize,
+          pageNumber: page.pageNumber,
+          pageWidth: page.width,
+        };
+        continue;
+      }
+
+      const gap = span.x - (curr.x + curr.width);
+      // Huge horizontal gap on the same Y-line indicates a separate margin/column block
+      if (gap > curr.fontSize * 4.5) {
+        const cleaned = curr.text.replace(/\s+/g, ' ').trim();
+        if (cleaned) lines.push({ ...curr, text: cleaned });
+        curr = {
+          text: text.trimStart(),
+          x: span.x,
+          y: span.y,
+          width: span.width,
+          fontSize: span.fontSize,
+          pageNumber: page.pageNumber,
+          pageWidth: page.width,
+        };
+        continue;
+      }
+
+      const needsSpace =
+        gap > Math.max(2, curr.fontSize * 0.28) &&
+        !curr.text.endsWith(' ') &&
+        !text.startsWith(' ');
+      curr.text += (needsSpace ? ' ' : '') + text;
+      curr.width = Math.max(curr.width, span.x + span.width - curr.x);
+      curr.fontSize = Math.max(curr.fontSize, span.fontSize);
+    }
+
+    if (curr) {
+      const cleaned = curr.text.replace(/\s+/g, ' ').trim();
+      if (cleaned) lines.push({ ...curr, text: cleaned });
+    }
+  }
+
+  return lines;
 }
 
 /**
